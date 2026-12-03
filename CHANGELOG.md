@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0-beta (work in progress)
+- Mark the release as a beta and support prerelease versions in update notices and the release script.
+- Prevent overlapping browser controls and constrain note, toast and settings text; show full note details on hover.
+- Isolate notes and guild messages by guild club ID; cancel pending sends and sync replies when guilds change.
+- Use a new protocol that does not exchange data with older versions; legacy name-keyed notes are retained but not automatically imported.
+- Add generative AI disclosures and a project icon, update publication guidance, and remove the in-game external download link.
+
 ## 1.2.2
 - Update notice links to GitHub releases
 - Added release script

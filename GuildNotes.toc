@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: GuildNotes
-## Notes: Shared guild notes on the world map, NPCs, players and items. Everyone in your guild with the add-on sees them.
+## Notes: Work in progress: shared guild notes on the world map, NPCs, players and items. Made using generative AI.
 ## Author: GuildNotes
-## Version: 1.2.2
+## Version: 1.3.0-beta
 ## AllowLoadGameType: forever
 ## ExcludeLoadGameType: standard, classic
 ## SavedVariables: GuildNotesDB

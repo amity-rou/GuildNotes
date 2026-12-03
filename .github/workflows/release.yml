@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v1.2.0 to build GuildNotes-1.2.0.zip and attach it to a GitHub release.
+# Push a tag like v1.3.0-beta to build a ZIP and attach it to a GitHub prerelease.
 on:
   push:
     tags: ["v*"]
@@ -22,3 +22,4 @@ jobs:
         with:
           files: GuildNotes-*.zip
           generate_release_notes: true
+          prerelease: ${{ startsWith(github.ref_name, 'v0.') || contains(github.ref_name, '-') }}

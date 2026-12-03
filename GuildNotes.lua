@@ -1,6 +1,6 @@
 -- GuildNotes: shared guild notes for map locations, NPCs, players, items and general topics.
 local ADDON = "GuildNotes"
-local PREFIX = "GNOTES"
+local PREFIX = "GNOTES2"
 local SEP = "\t"
 local MAX_TEXT, MAX_SUBJECT = 90, 30
 local TYPE_LABEL = { unit = "Unit", item = "Item", pin = "Map Pin", general = "General" }
@@ -10,6 +10,7 @@ local GN = {}
 _G.GuildNotes = GN
 
 local db, pins, sendQueue = nil, {}, {}
+local guildKey, guildGeneration, OnGuildChanged = nil, 0, nil
 local browser, config -- main windows, built lazily
 local placing -- pending text while waiting for a map click
 
@@ -103,14 +104,47 @@ local function Label(parent, text, point, rel, x, y)
 	return fs
 end
 
-local VERSION = "1.2.2"
--- Where members can get the latest release; shown in the out-of-date notice (leave empty to omit)
-local UPDATE_URL = "https://github.com/amity-rou/GuildNotes/releases"
+local VERSION = "1.3.0-beta"
 
--- "1.2.3" -> comparable number; nil if malformed
-local function VersionNumber(v)
-	local a, b, c = tostring(v or ""):match("^(%d+)%.(%d+)%.(%d+)$")
-	if a then return tonumber(a) * 1000000 + tonumber(b) * 1000 + tonumber(c) end
+local function ParseVersion(v)
+	if type(v) ~= "string" or #v > 64 then return nil end
+	local major, minor, patch, suffix = v:match("^(%d+)%.(%d+)%.(%d+)(.*)$")
+	if not major then return nil end
+	local pre
+	if suffix ~= "" then
+		local value = suffix:match("^%-([%w%.%-]+)$")
+		if not value or value:sub(1, 1) == "." or value:sub(-1) == "." or value:find("..", 1, true) then return nil end
+		pre = {}
+		for part in value:gmatch("[^.]+") do pre[#pre + 1] = part end
+	end
+	return { tonumber(major), tonumber(minor), tonumber(patch), pre }
+end
+
+local function VersionIsNewer(candidate, current)
+	local a, b = ParseVersion(candidate), ParseVersion(current)
+	if not a or not b then return false end
+	for i = 1, 3 do
+		if a[i] ~= b[i] then return a[i] > b[i] end
+	end
+	if not a[4] then return b[4] ~= nil end
+	if not b[4] then return false end
+	for i = 1, math.max(#a[4], #b[4]) do
+		local x, y = a[4][i], b[4][i]
+		if not x then return false end
+		if not y then return true end
+		if x ~= y then
+			local xn, yn = x:match("^%d+$"), y:match("^%d+$")
+			if xn and yn then
+				x, y = x:gsub("^0+", ""), y:gsub("^0+", "")
+				if #x ~= #y then return #x > #y end
+				return x > y
+			end
+			if xn then return false end
+			if yn then return true end
+			return x > y
+		end
+	end
+	return false
 end
 local updateWarned
 local DEFAULTS = {
@@ -143,18 +177,31 @@ end
 
 local function MyName() return (UnitName("player")) end
 
-local function GuildStore()
-	local guild = GetGuildInfo and GetGuildInfo("player")
-	if not guild then return nil end
-	GuildNotesDB = GuildNotesDB or {}
-	GuildNotesDB.guilds = GuildNotesDB.guilds or {}
-	local g = GuildNotesDB.guilds[guild]
-	if not g then g = { notes = {}, lastSeen = 0 }; GuildNotesDB.guilds[guild] = g end
-	return g
+local function CurrentGuildKey()
+	if not IsInGuild() or not (C_Club and C_Club.GetGuildClubId) then return nil end
+	local id = C_Club.GetGuildClubId()
+	if not id or id == 0 then return nil end
+	return tostring(id)
 end
 
 local function Store()
-	if not db then db = GuildStore() end
+	local key = CurrentGuildKey()
+	if key ~= guildKey then
+		local previous = guildKey
+		guildKey, db = key, nil
+		guildGeneration = guildGeneration + 1
+		wipe(sendQueue)
+		if OnGuildChanged then OnGuildChanged(previous) end
+	end
+	if not key then return nil end
+	if db then return db end
+	GuildNotesDB = GuildNotesDB or {}
+	GuildNotesDB.guildsByClubID = GuildNotesDB.guildsByClubID or {}
+	db = GuildNotesDB.guildsByClubID[key]
+	if not db then
+		db = { notes = {}, lastSeen = 0 }
+		GuildNotesDB.guildsByClubID[key] = db
+	end
 	return db
 end
 
@@ -208,20 +255,29 @@ sender:SetScript("OnUpdate", function(_, dt)
 	acc = acc + dt
 	if acc < 0.15 then return end
 	acc = 0
-	local msg = table.remove(sendQueue, 1)
-	if msg then sendAddon(PREFIX, msg, "GUILD") end
+	if #sendQueue == 0 then return end
+	local s = Store()
+	local entry = table.remove(sendQueue, 1)
+	if s and entry and entry.guild == guildKey then sendAddon(PREFIX, entry.message, "GUILD") end
 end)
 
 local MAX_QUEUE = 400
 local function Queue(msg)
-	if IsInGuild() and #sendQueue < MAX_QUEUE then sendQueue[#sendQueue + 1] = msg end
+	if not Store() then return false end
+	local wire = guildKey .. SEP .. msg
+	if #wire > 255 then Print("Note is too long to send; shorten it and try again."); return false end
+	if #sendQueue >= MAX_QUEUE then Print("Send queue is full; try again shortly."); return false end
+	sendQueue[#sendQueue + 1] = { guild = guildKey, message = wire }
+	return true
 end
 
 -- Drop a queued note another member has already broadcast, so sync replies aren't duplicated
 local function Unqueue(id)
 	local prefix = "N" .. SEP .. id .. SEP
 	for i = #sendQueue, 1, -1 do
-		if sendQueue[i]:sub(1, #prefix) == prefix then table.remove(sendQueue, i) end
+		local message = sendQueue[i].message
+		local body = message:match("^[^\t]+\t(.*)$")
+		if body and body:sub(1, #prefix) == prefix then table.remove(sendQueue, i) end
 	end
 end
 
@@ -283,9 +339,11 @@ end
 local function OnMessage(msg, sender_)
 	local s = Store()
 	if not (s and msg and sender_) then return end
+	local messageGuild, body = msg:match("^([^\t]+)\t(.*)$")
+	if messageGuild ~= guildKey or not body then return end
 	local who = Ambiguate(sender_, "none")
 	if Throttled(who) then return end
-	local parts = { strsplit(SEP, msg) }
+	local parts = { strsplit(SEP, body) }
 	local kind = parts[1]
 	if kind == "N" then
 		local n = Decode(parts)
@@ -310,11 +368,10 @@ local function OnMessage(msg, sender_)
 		if when > (s.lastSeen or 0) then s.lastSeen = when end
 		Refresh()
 	elseif kind == "V" then
-		local theirs, mine = VersionNumber(parts[2]), VersionNumber(VERSION)
-		if theirs and mine and theirs > mine and not updateWarned then
+		if VersionIsNewer(parts[2], VERSION) and not updateWarned then
 			updateWarned = true
-			Print(string.format("|cffff8040A newer version (%s) is in use by %s. You have %s - please update.|r%s",
-				Clean(parts[2], 12), who, VERSION, UPDATE_URL ~= "" and (" Get it at " .. UPDATE_URL) or ""))
+			Print(string.format("|cffff8040A newer version (%s) is in use by %s. You have %s - check your add-on manager for updates.|r",
+				Clean(parts[2], 12), who, VERSION))
 		end
 	elseif kind == "R" and who ~= MyName() then
 		local now = GetTime()
@@ -322,7 +379,9 @@ local function OnMessage(msg, sender_)
 		lastRequest[who] = now
 		Queue("V" .. SEP .. VERSION)
 		local since = tonumber(parts[2]) or 0
+		local generation = guildGeneration
 		C_Timer.After(1 + math.random() * 5, function()
+			if not Store() or generation ~= guildGeneration then return end
 			local newer = {}
 			for _, n in pairs(s.notes) do
 				if (n.time or 0) > since then newer[#newer + 1] = n end
@@ -344,7 +403,7 @@ local function NewId() return string.format("%x%04x%04x", time(), math.random(0,
 
 function GN.AddNote(t)
 	local s = Store()
-	if not s then Print("You must be in a guild to share notes."); return end
+	if not s then Print("Guild identity is unavailable. Join a guild or try again when guild information loads."); return end
 	local n = {
 		id = NewId(), type = t.type, key = Clean(t.key, 40), subject = Clean(t.subject, MAX_SUBJECT),
 		text = Clean(t.text, MAX_TEXT), mapID = t.mapID or 0, x = t.x, y = t.y,
@@ -352,9 +411,9 @@ function GN.AddNote(t)
 	}
 	if n.text == "" then Print("Note text is empty."); return end
 	if not HasRoom(s) then Print("Your guild has reached the note limit. Delete some notes first."); return end
+	if not Queue(Encode(n)) then return end
 	s.notes[n.id] = n
 	s.lastSeen = math.max(s.lastSeen or 0, n.time)
-	Queue(Encode(n))
 	Refresh()
 	return n
 end
@@ -364,9 +423,10 @@ function GN.DeleteNote(id)
 	local n = s and s.notes[id]
 	if not n or n.deleted then return end
 	if not CanDelete(n) then Print("You can only delete your own notes (officers can delete any)."); return end
-	s.notes[id] = Tombstone(id, n.author, time())
+	local deleted = Tombstone(id, n.author, time())
+	if not Queue(EncodeDelete(deleted)) then return end
+	s.notes[id] = deleted
 	s.lastSeen = math.max(s.lastSeen or 0, s.notes[id].time)
-	Queue(EncodeDelete(s.notes[id]))
 	Refresh()
 end
 
@@ -642,22 +702,23 @@ end
 
 local function SaveCompose()
 	local t, text = compose.typeIndex, compose.text:GetText()
+	local added
 	if Clean(text, MAX_TEXT) == "" then Print("Enter some note text."); return end
 	if t == SELECTED and compose.pending then
 		local p = compose.pending
-		GN.AddNote({ type = p.type, key = p.key, subject = p.subject, mapID = p.mapID, x = p.x, y = p.y, text = text })
+		added = GN.AddNote({ type = p.type, key = p.key, subject = p.subject, mapID = p.mapID, x = p.x, y = p.y, text = text })
 	elseif t == 1 then
 		local key, name = UnitKey("target")
 		if not key then Print("Select a target first."); return end
-		GN.AddNote({ type = "unit", key = key, subject = name, text = text })
+		added = GN.AddNote({ type = "unit", key = key, subject = name, text = text })
 	elseif t == 2 then
 		local key, name = ItemKey(compose.subject:GetText())
 		if not key then Print("Shift-click an item link into the subject box."); return end
-		GN.AddNote({ type = "item", key = key, subject = name, text = text })
+		added = GN.AddNote({ type = "item", key = key, subject = name, text = text })
 	elseif t == 3 then
 		local mapID, x, y = PlayerPosition()
 		if not mapID then Print("Could not determine your location."); return end
-		GN.AddNote({ type = "pin", mapID = mapID, x = x, y = y, text = text })
+		added = GN.AddNote({ type = "pin", mapID = mapID, x = x, y = y, text = text })
 	elseif t == 4 then
 		compose:Hide()
 		StartPlacing(text)
@@ -665,8 +726,9 @@ local function SaveCompose()
 		return
 	else
 		local subj = Clean(compose.subject:GetText(), MAX_SUBJECT)
-		GN.AddNote({ type = "general", key = "g", subject = subj ~= "" and subj or "General", text = text })
+		added = GN.AddNote({ type = "general", key = "g", subject = subj ~= "" and subj or "General", text = text })
 	end
+	if not added then return end
 	compose.text:SetText("")
 	compose:Hide()
 end
@@ -699,6 +761,7 @@ local function BuildCompose()
 	f.hint = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	f.hint:SetPoint("TOPLEFT", f, "TOPLEFT", 28, -98)
 	f.hint:SetWidth(384); f.hint:SetJustifyH("LEFT")
+	f.hint:SetMaxLines(2)
 	f.hint:SetTextColor(0.85, 0.85, 0.7)
 
 	Label(f, "Subject (item link or title)", "TOPLEFT", f, 28, -130)
@@ -1005,10 +1068,13 @@ local function BuildBrowser()
 	local f = CreateWindow("GuildNotesBrowser", 600, 600, "Guild Notes")
 	f.filter = 1
 
-	f.search = CreateEdit(f, 330, 30)
+	f.search = CreateEdit(f, 308, 30)
 	f.search:SetPoint("TOPLEFT", 28, -40)
 	f.search.hint = f.search:CreateFontString(nil, "OVERLAY", "GameFontDisable")
 	f.search.hint:SetPoint("LEFT", 10, 0)
+	f.search.hint:SetWidth(288)
+	f.search.hint:SetJustifyH("LEFT")
+	f.search.hint:SetMaxLines(1)
 	f.search.hint:SetText("Search notes, names, authors...")
 	f.search:SetScript("OnEnterPressed", f.search.ClearFocus)
 	f.search:SetScript("OnTextChanged", function(self)
@@ -1057,7 +1123,7 @@ local function BuildBrowser()
 		local row = CreateFrame("Button", nil, panel)
 		row:SetHeight(ROW_H)
 		row:SetPoint("TOPLEFT", 6, -6 - (i - 1) * ROW_H)
-		row:SetPoint("RIGHT", panel, "RIGHT", -28, 0)
+		row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -28, -6 - (i - 1) * ROW_H)
 		row.bg = row:CreateTexture(nil, "BACKGROUND")
 		row.bg:SetAllPoints()
 		row.bg:SetColorTexture(1, 1, 1, 0.05)
@@ -1072,14 +1138,16 @@ local function BuildBrowser()
 		frame:SetPoint("CENTER", row.icon, "CENTER", 0, -1)
 		row.title = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 		row.title:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 10, 1)
-		row.title:SetPoint("RIGHT", row, "RIGHT", -36, 0)
-		row.title:SetJustifyH("LEFT")
+		row.title:SetPoint("TOPRIGHT", row, "TOPRIGHT", -36, -8)
+		row.title:SetJustifyH("LEFT"); row.title:SetMaxLines(1)
 		row.body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 		row.body:SetPoint("TOPLEFT", row.title, "BOTTOMLEFT", 0, -3)
-		row.body:SetPoint("RIGHT", row, "RIGHT", -36, 0)
+		row.body:SetPoint("TOPRIGHT", row.title, "BOTTOMRIGHT", 0, -3)
 		row.body:SetJustifyH("LEFT"); row.body:SetMaxLines(1)
 		row.meta = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 		row.meta:SetPoint("TOPLEFT", row.body, "BOTTOMLEFT", 0, -3)
+		row.meta:SetPoint("TOPRIGHT", row.body, "BOTTOMRIGHT", 0, -3)
+		row.meta:SetJustifyH("LEFT"); row.meta:SetMaxLines(1)
 		row.meta:SetTextColor(0.6, 0.6, 0.6)
 
 		row.del = CreateFrame("Button", nil, row, "UIPanelCloseButton")
@@ -1094,7 +1162,9 @@ local function BuildBrowser()
 			local n = self.note
 			if not n then return end
 			GameTooltip:SetOwner(self, "ANCHOR_CURSOR_RIGHT")
+			GameTooltip:AddLine(TYPE_LABEL[n.type] .. (n.subject and n.subject ~= "" and (": " .. n.subject) or ""), 1, 0.82, 0, true)
 			GameTooltip:AddLine(n.text, 1, 1, 1, true)
+			GameTooltip:AddLine(n.author .. " - " .. RelativeDate(n.time), 0.7, 0.7, 0.7, true)
 			if n.type == "pin" then GameTooltip:AddLine("Click to open this map", 0.4, 1, 0.5) end
 			GameTooltip:Show()
 		end)
@@ -1330,7 +1400,7 @@ local ToastShowNext
 
 local function BuildToast()
 	local t = CreateFrame("Button", "GuildNotesToast", UIParent, "BackdropTemplate")
-	t:SetSize(360, 72)
+	t:SetSize(360, 90)
 	t:SetPoint("TOP", UIParent, "TOP", 0, -160)
 	t:SetFrameStrata("FULLSCREEN_DIALOG")
 	t:SetBackdrop(PANEL)
@@ -1348,15 +1418,17 @@ local function BuildToast()
 	frame:SetPoint("CENTER", t.icon, "CENTER", 0, -1)
 
 	t.title = t:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	t.title:SetPoint("TOPLEFT", t.icon, "TOPRIGHT", 12, 2)
-	t.title:SetPoint("RIGHT", t, "RIGHT", -12, 0)
+	t.title:SetPoint("TOPLEFT", t, "TOPLEFT", 70, -10)
+	t.title:SetPoint("TOPRIGHT", t, "TOPRIGHT", -12, -10)
 	t.title:SetJustifyH("LEFT"); t.title:SetMaxLines(1)
 	t.body = t:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	t.body:SetPoint("TOPLEFT", t.title, "BOTTOMLEFT", 0, -3)
-	t.body:SetPoint("RIGHT", t, "RIGHT", -12, 0)
+	t.body:SetPoint("TOPRIGHT", t.title, "BOTTOMRIGHT", 0, -3)
 	t.body:SetJustifyH("LEFT"); t.body:SetMaxLines(2)
 	t.meta = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	t.meta:SetPoint("BOTTOMLEFT", t.icon, "BOTTOMRIGHT", 12, -4)
+	t.meta:SetPoint("BOTTOMLEFT", t, "BOTTOMLEFT", 70, 10)
+	t.meta:SetPoint("BOTTOMRIGHT", t, "BOTTOMRIGHT", -12, 10)
+	t.meta:SetJustifyH("LEFT"); t.meta:SetMaxLines(1)
 	t.meta:SetTextColor(0.6, 0.6, 0.6)
 
 	t:SetScript("OnUpdate", function(self, dt)
@@ -1494,11 +1566,20 @@ local function Checkbox(parent, label, tip, key, y, onChange)
 	cb:SetSize(26, 26)
 	local fs = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	fs:SetPoint("LEFT", cb, "RIGHT", 4, 6)
+	fs:SetWidth(330); fs:SetJustifyH("LEFT"); fs:SetMaxLines(1)
 	fs:SetText(label)
 	local sub = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	sub:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", 0, -2)
+	sub:SetWidth(330); sub:SetJustifyH("LEFT"); sub:SetMaxLines(1)
 	sub:SetTextColor(0.75, 0.75, 0.65)
 	sub:SetText(tip)
+	cb:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(label, 1, 0.82, 0)
+		GameTooltip:AddLine(tip, 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	cb:SetScript("OnClick", function(self)
 		local on = self:GetChecked() and true or false
 		SetOpt(key, on)
@@ -1516,8 +1597,8 @@ local function Header(parent, text, y)
 	local line = parent:CreateTexture(nil, "ARTWORK")
 	line:SetColorTexture(1, 0.82, 0, 0.35)
 	line:SetHeight(1)
-	line:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", 0, -3)
-	line:SetPoint("RIGHT", parent, "RIGHT", -20, 0)
+	line:SetPoint("TOPLEFT", parent, "TOPLEFT", 20, y - 18)
+	line:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -20, y - 18)
 end
 
 local BIND_ACTIONS = {
@@ -1671,8 +1752,10 @@ local function BuildConfig()
 
 	local guildName = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 	guildName:SetPoint("LEFT", crest, "RIGHT", 14, 6)
+	guildName:SetWidth(320); guildName:SetJustifyH("LEFT"); guildName:SetMaxLines(1)
 	local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	sub:SetPoint("TOPLEFT", guildName, "BOTTOMLEFT", 0, -3)
+	sub:SetWidth(320); sub:SetJustifyH("LEFT"); sub:SetMaxLines(1)
 	f.guildName, f.sub = guildName, sub
 
 	local panel = CreatePanel(f)
@@ -1905,7 +1988,11 @@ local function LoginMessage()
 	if not Opt("loginMessage") then return end
 	local s = Store()
 	if not s then
-		Print(string.format("v%s loaded. Join a guild to share notes. Type |cffffd100/gn|r to open.", VERSION))
+		if IsInGuild() then
+			Print("Guild identity is unavailable. Notes and sharing are disabled until it loads.")
+		else
+			Print(string.format("v%s loaded. Join a guild to share notes. Type |cffffd100/gn|r to open.", VERSION))
+		end
 		return
 	end
 	local count = CountNotes()
@@ -1920,11 +2007,27 @@ local ev = CreateFrame("Frame")
 ev:RegisterEvent("ADDON_LOADED")
 ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 ev:RegisterEvent("PLAYER_GUILD_UPDATE")
+ev:RegisterEvent("GUILD_ROSTER_UPDATE")
 ev:RegisterEvent("CHAT_MSG_ADDON")
 for _, e in ipairs({ "NAME_PLATE_UNIT_ADDED", "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT", "LOOT_OPENED", "CHAT_MSG_LOOT", "BAG_UPDATE_DELAYED" }) do
 	ev:RegisterEvent(e)
 end
 local synced, greeted = false, false
+
+OnGuildChanged = function(previous)
+	synced = false
+	indexDirty = true
+	wipe(rateWindow); wipe(lastRequest)
+	wipe(toastQueue); wipe(toastCooldown); wipe(pinInside)
+	if toast then toast:Hide() end
+	if previous then
+		StopPlacing()
+		if compose then
+			compose:Hide()
+			compose.text:SetText("")
+		end
+	end
+end
 
 local function RequestSync()
 	local s = Store()
@@ -1957,16 +2060,19 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
 		GN.BadgeEvent(event, a1)
 		GN.ToastEvent(event, a1)
 	elseif event == "PLAYER_GUILD_UPDATE" then
-		db = nil; indexDirty = true; synced = false
+		Store()
+		Refresh()
 		C_Timer.After(3, RequestSync)
+	elseif event == "GUILD_ROSTER_UPDATE" then
+		if not synced then RequestSync() end
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		GN.StartToasts()
 		GN.UpdateMinimapButton()
 		if not greeted then
 			greeted = true
-			C_Timer.After(5, function() db = nil; indexDirty = true; LoginMessage(); GN.UpdateBadges() end)
+			C_Timer.After(5, function() LoginMessage(); GN.UpdateBadges() end)
 		end
-		C_Timer.After(8, function() db = nil; indexDirty = true; RequestSync() end)
+		C_Timer.After(8, RequestSync)
 	end
 end)
 
