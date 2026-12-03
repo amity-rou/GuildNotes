@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: GuildNotes
+## Notes: Shared guild notes on the world map, NPCs, players and items. Everyone in your guild with the add-on sees them.
+## Author: GuildNotes
+## Version: 1.2.0
+## AllowLoadGameType: forever
+## ExcludeLoadGameType: standard, classic
+## SavedVariables: GuildNotesDB
+
+GuildNotes.lua

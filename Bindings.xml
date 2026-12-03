@@ -1,0 +1,14 @@
+<Bindings>
+	<Binding name="GUILDNOTES_ITEM" header="GUILDNOTES" category="ADDONS">
+		GuildNotes.NoteHoveredItem()
+	</Binding>
+	<Binding name="GUILDNOTES_UNIT" category="ADDONS">
+		GuildNotes.NoteMouseoverUnit()
+	</Binding>
+	<Binding name="GUILDNOTES_HERE" category="ADDONS">
+		GuildNotes.OpenCompose(3)
+	</Binding>
+	<Binding name="GUILDNOTES_TOGGLE" category="ADDONS">
+		GuildNotes.Toggle()
+	</Binding>
+</Bindings>
