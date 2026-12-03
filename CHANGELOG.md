@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.2
+- Update notice links to GitHub releases
+- Added release script
+
+## 1.2.1
+- Out-of-date notice now links to the GitHub releases page.
+
 ## 1.2.0
 - Glowing note badges on nameplates, the target frame and bag items; stronger tooltip header.
 - In-game "newer version available" notice via guild addon messages.

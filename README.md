@@ -1,4 +1,4 @@
-# GuildNotes 1.2.0
+# GuildNotes 1.2.2
 
 Shared guild notes for WoW Forever (client 1.60.1). Everyone in your guild who has the add-on sees the same notes on the world map, NPCs, players, items and general topics.
 

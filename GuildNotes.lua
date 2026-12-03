@@ -103,9 +103,9 @@ local function Label(parent, text, point, rel, x, y)
 	return fs
 end
 
-local VERSION = "1.2.0"
+local VERSION = "1.2.2"
 -- Where members can get the latest release; shown in the out-of-date notice (leave empty to omit)
-local UPDATE_URL = ""
+local UPDATE_URL = "https://github.com/amity-rou/GuildNotes/releases"
 
 -- "1.2.3" -> comparable number; nil if malformed
 local function VersionNumber(v)
